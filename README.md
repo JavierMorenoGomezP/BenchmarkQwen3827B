@@ -1,0 +1,122 @@
+# Ollabench Local
+
+A Linux command-line benchmark for local Ollama models on an AMD desktop. It measures load capacity, usable prompt length, answer quality, thinking effort, repeated inference and recovery after unloading. It keeps a local SQLite history and produces Markdown, CSV, JSON and SVG reports.
+
+**A watchdog cannot prevent a kernel hang, black screen or GPU reset.** Save your work, close other inference clients and review the limits in [benchmark.toml](benchmark.toml) before starting. Start small. An unexpected exit may leave an active Ollama runner.
+
+## Set up and preview
+
+Use Python 3.11 or newer with SQLite JSON support and psutil. The only Python runtime dependency is declared in [pyproject.toml](pyproject.toml). An existing Python environment with psutil can run the package directly from this directory. For an isolated installation, run these commands from the project root.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e .
+python -m ollabench --help
+python -m ollabench quick --dry-run
+python -m ollabench full --dry-run
+python -m ollabench endurance --dry-run --context 8192 --minutes 10
+```
+
+Installation may contact your Python package index. The benchmark itself makes direct HTTP connections only to a literal loopback address, defaults to `http://127.0.0.1:11434`, ignores proxies and refuses redirects, cloud names and remote model metadata. It has no pull or model substitution path. Use a trusted, local Ollama daemon with a locally installed model. The client cannot control a proxy or a modified daemon listening on loopback. No private chat data is needed.
+
+Dry runs are offline. They list conditional controls because capabilities vary by model. The program reads `./benchmark.toml` if present and otherwise uses equivalent built-in defaults. Global options go **before** the subcommand. The installed `ollabench` entry point also works.
+
+```bash
+python -m ollabench --config benchmark.toml --model qwen3.8:27b preflight
+```
+
+Preflight performs no inference. It checks the exact local tag, model metadata, advertised thinking values, model context limit, version, current models, GPU identities, resource availability and accessible logs. Inspect the printed JSON and `results/preflight-*.json`. A nonzero exit indicates a blocker. Already loaded models block the run because an idle cached model and another client's active runner can be hard to distinguish. No existing model is unloaded by preflight.
+
+The PCI defaults are `0000:03:00.0` for the RX 7900 XTX and `0000:0e:00.0` for the integrated Radeon. Verify the PCI vendor, device, memory totals, driver, product description and connected displays. The sampler follows the PCI device into its own hwmon directory, independent of card or hwmon enumeration. It requires AMDGPU and usable dedicated VRAM readings. Missing optional sensors and journal access reduce protection. Systemd process environment values are read from an allowlist, falling back to unit properties. Effective service defaults, cache settings and backend may be unknown. A recent backend log is evidence from the service, which may describe an earlier load. No driver, service, kernel or desktop settings are changed.
+
+## Run manually
+
+**The commands in this section perform real inference.** Choose one operation at a time after reviewing the preceding result. Each new run has its own campaign ID. A failure ends that campaign with no inference retry. Review the report before starting another.
+
+```bash
+python -m ollabench quick --context 4096
+python -m ollabench quick
+python -m ollabench full --max-tests 4
+python -m ollabench resume 3
+```
+
+Replace numeric examples with the ID printed by your command. Quick uses at most the two smallest eligible contexts and the lowest occupancy, normally four calls. Full runs phases A through D in order. It excludes timed endurance, E and contexts of 98,304 tokens or more by default. A full run can take substantial time. Use `--max-tests` to pause after a small batch. An already selected D sequence runs as a unit.
+
+| Phase | Example | What it measures |
+|---|---|---|
+| A | `python -m ollabench full --phase A` | Increasing capacities with a short fixed prompt, thinking disabled and fresh loads |
+| B | `python -m ollabench full --phase B --context 8192` | Increasing estimated occupancy with the smallest output limit |
+| C | `python -m ollabench full --phase C` | Same text, seed, temperature and budget across advertised modes. By default selects 16,384 to fit all three budgets |
+| D | `python -m ollabench full --phase D --context 8192` | A qualifying B test followed by a cold load, a warm repeat and a changed prompt |
+| E | `python -m ollabench full --phase E --context 32768` | Explicit GPU layer request using `gpu_layers`. Inspect the actual placement. The default 24 is a trial value, not a measured optimum |
+
+To explicitly opt in to a large context, use for example `python -m ollabench full --phase A --context 98304 --allow-large`. Only try this after smaller sizes have proven reliable. Review the dry run first. A model's published maximum does not imply your machine can run it.
+
+Timed endurance requires `--allow-stress`. The chosen configuration first has to pass a shorter task and a cold/repeat/changed sequence in the same campaign. If disabled thinking is supported, it also runs a short capacity probe. The timer then alternates the original prompt with new deterministic variants. No new call starts after the loop observes the deadline. The final request may finish later, subject to the per-request timeout.
+
+```bash
+python -m ollabench endurance --allow-stress --minutes 10 --context 8192 --occupancy 50 --output 512 --thinking disabled
+```
+
+Select 10, 30 or 60 minutes in the default configuration. Choose one duration per campaign. Both opt-ins are required for large timed runs. Available thinking selectors are `disabled`, `enabled`, `low`, `medium`, and `high`. Enabled means literal boolean true. Named levels are sent only when listed by [Ollama's thinking discovery API](https://docs.ollama.com/capabilities/thinking). A general thinking capability flag is insufficient to identify named levels. Missing or unrecognized thinking metadata blocks inference. A model that lacks false skips A and explicitly uses its first supported baseline in the other phases. Check the printed plan.
+
+## Safety and interruption
+
+| Signal | Warning | Critical |
+|---|---:|---:|
+| Available system RAM | ≤ 6 GiB | ≤ 4 GiB |
+| Dedicated VRAM free | ≤ 3 GiB | ≤ 2 GiB |
+| Hottest reported temperature on either GPU | ≥ 88 °C | ≥ 95 °C |
+| Memory PSI full avg10 | ≥ 5% | ≥ 20% |
+
+The independent process samples approximately once per second from before the first load until cleanup. Additional request boundary snapshots improve coverage for short calls. Three consecutive sampler warnings on a single signal stop the run. Critical readings, missing required memory metrics, a lost or stale sampler, observed serious driver faults, OOM events and input truncation alerts stop it immediately upon detection. A serious driver or OOM event in the preceding two minutes also blocks preflight. Journal visibility depends on OS permissions and retention. Unavailable metrics are null or blank. No sampling frequency guarantees detection of a brief spike.
+
+Requests are sequential. A per-user lock prevents overlapping runs of this tool. Other Ollama clients are outside that lock, particularly clients sharing the same model. Keep them idle. Default request timeout is 300 seconds. A failed HTTP request, incomplete stream, context mismatch, unsafe count, bad answer, or unverified unload ends the run. A wrong answer fails the quality check and does not by itself prove a hardware fault.
+
+Use Ctrl+C once to stop. The runner tries to shut down the inference socket, sends a zero keep-alive unload for its own model and requires acknowledgement plus two empty model-list observations separated by the release interval. These observations provide evidence of unloading. A disconnect alone proves nothing about server-side execution. The tool never reboots the machine, kills unrelated processes or restarts services.
+
+If cleanup is unverified or the program crashed, avoid new requests. Check the machine locally.
+
+```bash
+ollama ps
+journalctl -u ollama.service -b -n 100 --no-pager
+journalctl -k -b -n 200 --no-pager
+```
+
+If your benchmark model is still running and no other user needs it, use `ollama stop qwen3.8:27b` with the actual tag. Recheck `ollama ps`, system memory and GPU activity. If Ollama is unresponsive or memory does not settle, stop testing and investigate the service and kernel logs. After an unexpected restart, inspect the previous boot before any new run.
+
+```bash
+python -m ollabench crashes
+python -m ollabench report 3
+```
+
+The SQLite database defaults to `results/bench.sqlite` with WAL and full synchronization. Each request is committed as started before inference. Samples, log records, completed results and release checks commit independently. Keep the database and any adjacent WAL files together. The next preflight, benchmark, resume or crashes command with the lock marks abandoned campaigns and unfinished requests as interrupted. A changed boot ID triggers capture of matching logs from the preceding boot, subject to availability and a 20,000-record scan limit. Run `crashes` promptly. Read-only reporting does not perform recovery.
+
+Only cleanly paused campaigns resume. Supply the same configuration, model and Ollama version, plus any required opt-ins. Completed steps are skipped. Resuming a completed campaign regenerates its report without inference. Failed and interrupted campaigns stay closed. A new campaign requires an explicit command. Use `--db PATH` and `--out DIRECTORY` before the subcommand to change storage.
+
+## Interpret results
+
+Open `results/campaign-ID/report.md` alongside its SVG graphs. Each report covers a **single campaign**. It distinguishes successful load capacity from contexts that also passed an actual task. Limits and recommendations are conditional on the tested samples. A ten-minute pass provides no evidence of an hour's reliability. An absent recommendation means evidence is insufficient.
+
+- `metadata.json` includes the plan, skips, configuration, local model metadata, hardware and preflight readings. Review local artifacts before sharing them. Service logs and model templates can contain sensitive text.
+- `requests.csv` and `requests.json` record settings, prompt hash, expected and actual answers, token counts, sampled peaks and streaming timings. First reasoning and answer times are seconds to the first nonempty chunk of each type. Trace and answer lengths are characters. The reasoning text itself is discarded. [Ollama chat metrics](https://docs.ollama.com/api/chat) provide combined generation counts and durations in nanoseconds. Prompt throughput subtracts explicitly reported cache hits. When cache counts are absent, rates may include reuse.
+- `samples.csv` contains Unix timestamps in seconds, memory in bytes, temperatures in °C, power in watts, CPU and GPU utilization in percent and memory pressure data. Service memory uses cgroup v2. Service lifetime peak and sampled per-request peak are separate.
+- `events.json` contains matched kernel, GNOME and Ollama messages. `releases.json` records before-load and after-unload snapshots and verification. Positive deltas can reflect cache retention, other desktop activity or delayed release. Look for repeated growth across comparable requests. Driver errors near healthy sampled headroom merit investigation even when the sampler did not see exhaustion.
+- [Running model metadata](https://docs.ollama.com/api/ps) gives effective context and model byte accounting. Equal positive total and VRAM byte counts indicate reported GPU residency. A positive smaller VRAM count indicates partial offload. GTT is tracked independently and cannot identify the quantity of CPU-resident weights.
+
+### Prompt methodology
+
+The synthetic group chat contains early, middle and late markers, an urgent/routine ticket and a guest count requiring information from different parts of the chat. Each correct JSON field scores one point. All five are required. This is a controlled retrieval and classification test with simple arithmetic. It does not establish general reasoning quality. A token budget is a ceiling, so the model may answer well before it.
+
+`target` is the requested input size, `estimated_input` counts word, digit and punctuation units, and `prompt_eval_count` is the server measurement including template effects. The planner reserves the selected output budget and 128 template tokens, skips impossible cases and fits whole messages below the target. For example, 90% at 4,096 cannot fit 512 output tokens. Tokenization varies. Increase `template_tokens` for larger templates. Without an exact local tokenizer, pre-request fit is an estimate. Counts below 85% of the estimate or too large to preserve the output reserve trigger a suspected truncation failure. Check the actual occupancy, score and logs together. Output exhaustion during thinking with an empty final answer is recorded separately.
+
+## Test and maintain
+
+```bash
+python3 -m unittest -v
+```
+
+The suite needs permission to open ephemeral loopback sockets. It uses synthetic hardware readings, a temporary SQLite database, an independent sampler and a fake HTTP server. Timed workload tests use a simulated clock. No installed model, physical GPU workload or running Ollama instance is used.
+
+The package separates configuration and CLI (`config`, `cli`), discovery and streaming (`api`), test selection and scoring (`plan`, `prompts`), orchestration (`runner`), sampling and safety (`hardware`, `monitor`, `logs`, `safety`), persistence (`store`) and exports (`report`).
