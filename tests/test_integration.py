@@ -1,4 +1,5 @@
 """Loopback HTTP fixture with independent spawned sampler. No real Ollama or GPU."""
+import csv
 import json
 import os
 import tempfile
@@ -26,6 +27,11 @@ def fake_sample(cfg, group):
     pressure = Path(group, "pressure").exists()
     return dict(ram_available=12*GIB, ram_used=20*GIB, service=2*GIB, gtt=GIB, swap=0,
                 vram_total=24*GIB, vram=(23 if pressure else 12)*GIB,
+                gpu_pci=cfg.dedicated, igpu_pci=cfg.integrated,
+                gpu_edge_c=62, gpu_junction_c=91, igpu_edge_c=45,
+                gpu_mem_c=None if Path(group, "lost").exists() else 70,
+                gpu_mem_status="EBUSY" if Path(group, "lost").exists() else "ok",
+                gpu_mem_hw_critical_c=108, gpu_fan_rpm=1020, gpu_runtime_status="active",
                 sampler_pid=os.getpid())
 
 
@@ -78,7 +84,9 @@ class Handler(BaseHTTPRequestHandler):
                              context_length=size if s.behavior != "wrong" else size // 2)]
             if s.behavior == "500":
                 return self.send({"error": "cannot allocate"}, code=500)
-            if s.behavior in ("timeout", "critical", "driver"):
+            if s.behavior in ("timeout", "critical", "driver", "lost"):
+                if s.behavior == "lost":
+                    Path(s.tmp, "lost").touch()
                 if s.behavior == "critical":
                     Path(s.tmp, "pressure").touch()
                 if s.behavior == "driver":
@@ -155,7 +163,17 @@ class Integration(unittest.TestCase):
         self.assertEqual(rows[1]["peak_vram"], 12*GIB)
         self.assertTrue(any(json.loads(r[0])["sampler_pid"] != os.getpid()
                             for r in self.db.sql("SELECT data FROM samples")))
-        for key in ("memory", "generation", "prompt"):
+        self.assertIn("1020 RPM", path.read_text())
+        self.assertIn("dedicated 0000:03:00.0 | mem | 70.00 | 108.00", path.read_text())
+        with (path.parent / "samples.csv").open() as f:
+            sample = next(csv.DictReader(f))
+            self.assertEqual(sample["gpu_mem_hw_critical_c"], "108")
+            self.assertEqual(sample["gpu_runtime_status"], "active")
+        with (path.parent / "requests.csv").open() as f:
+            request = next(csv.DictReader(f))
+            self.assertEqual(request["peak_gpu_junction_c"], "91")
+            self.assertEqual(request["peak_gpu_fan_rpm"], "1020")
+        for key in ("memory", "generation", "prompt", "temperature", "fans"):
             ET.parse(path.parent / f"{key}.svg")
 
     def test_thinking(self):
@@ -261,3 +279,10 @@ class Integration(unittest.TestCase):
             self.assertEqual(run(parser().parse_args(args + ["resume", "1"])), 0)
         self.assertEqual(len(self.s.chats), len(cases))
         self.assertTrue((self.tmp / "campaign-1/report.md").is_file())
+
+    def test_loss_of_active_sensor_stops_and_unloads(self):
+        self.failure("lost", "Thermal monitoring lost for dedicated GPU 0000:03:00.0 mem")
+        fatal = self.db.sql("SELECT fatal FROM samples WHERE fatal IS NOT NULL").fetchone()[0]
+        self.assertIn("EBUSY", fatal)
+        self.assertIn("3/3", fatal)
+        self.assertIn("100°C", fatal)

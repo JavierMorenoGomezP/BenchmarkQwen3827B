@@ -20,7 +20,17 @@ ram_warn_gib = 6
 ram_critical_gib = 4
 vram_warn_gib = 3
 vram_critical_gib = 2
-gpu_warn_c = 88
-gpu_critical_c = 95
 psi_warn_pct = 5
 psi_critical_pct = 20
+
+# AMD hwmon labels. The hardware critical limit also caps each sensor.
+gpu_edge_warn_c = 80
+gpu_edge_critical_c = 90
+gpu_junction_warn_c = 95
+gpu_junction_critical_c = 105
+gpu_mem_warn_c = 90
+gpu_mem_critical_c = 100
+igpu_edge_warn_c = 85
+igpu_edge_critical_c = 95
+# Consecutive required samples with no reading before stopping.
+thermal_missing_samples = 3

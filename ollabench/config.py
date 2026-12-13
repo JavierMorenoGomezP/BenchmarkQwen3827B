@@ -7,6 +7,12 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 
+# Prefix, PCI configuration field and expected AMD hwmon labels.
+GPU_SENSORS = (("gpu", "dedicated", ("edge", "junction", "mem")),
+               ("igpu", "integrated", ("edge",)))
+THERMAL_KEYS = tuple(f"{prefix}_{label}" for prefix, _, labels in GPU_SENSORS for label in labels)
+
+
 @dataclass(frozen=True)
 class Config:
     endpoint: str = "http://127.0.0.1:11434"
@@ -28,8 +34,15 @@ class Config:
     ram_critical_gib: float = 4
     vram_warn_gib: float = 3
     vram_critical_gib: float = 2
-    gpu_warn_c: float = 88
-    gpu_critical_c: float = 95
+    gpu_edge_warn_c: float = 80
+    gpu_edge_critical_c: float = 90
+    gpu_junction_warn_c: float = 95
+    gpu_junction_critical_c: float = 105
+    gpu_mem_warn_c: float = 90
+    gpu_mem_critical_c: float = 100
+    igpu_edge_warn_c: float = 85
+    igpu_edge_critical_c: float = 95
+    thermal_missing_samples: int = 3
     psi_warn_pct: float = 5
     psi_critical_pct: float = 20
 
@@ -63,7 +76,8 @@ class Config:
             raise ValueError("Use 0.1–2s sampling and at least 64 template tokens")
         if not (self.ram_warn_gib > self.ram_critical_gib
                 and self.vram_warn_gib > self.vram_critical_gib
-                and self.gpu_warn_c < self.gpu_critical_c
+                and all(getattr(self, k + "_warn_c") < getattr(self, k + "_critical_c")
+                        for k in THERMAL_KEYS)
                 and self.psi_warn_pct < self.psi_critical_pct <= 100):
             raise ValueError("Invalid warning/critical limit ordering")
 

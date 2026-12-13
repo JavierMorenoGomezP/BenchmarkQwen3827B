@@ -1,3 +1,4 @@
+import errno
 import os
 import platform
 import re
@@ -6,6 +7,8 @@ import subprocess
 from pathlib import Path
 
 import psutil
+
+from .config import GPU_SENSORS
 
 PCI = Path("/sys/bus/pci/devices")
 HWMON = Path("/sys/class/hwmon")
@@ -52,13 +55,47 @@ def hottest(root):
     return max((x for x in values if x is not None), default=None)
 
 
-def gpu(pci):
+def temperature(path):
+    try:
+        return int(path.read_text().strip()) / 1000, "ok"
+    except OSError as exc:
+        return None, errno.errorcode.get(exc.errno, "read_error")
+    except ValueError:
+        return None, "invalid"
+
+
+def gpu(pci, labels=("edge", "junction", "mem")):
     root = PCI / pci
-    hw = next(root.glob("hwmon/hwmon*"), root)
+    runtime = read(root / "power/runtime_status")
+    # Ignore unrelated monitors. Never infer the sensor from its channel number.
+    monitors = [p for p in sorted(root.glob("hwmon/hwmon*"))
+                if read(p / "name") in ("amdgpu", None)]
+    hw = next((p for p in monitors if read(p / "name") == "amdgpu"),
+              monitors[0] if monitors else root)
     power = number(hw / "power1_average", 1e6)
-    return dict(vram=number(root / "mem_info_vram_used"), vram_total=number(root / "mem_info_vram_total"),
+    data = dict(pci=pci, runtime_status=runtime, fan_rpm=number(hw / "fan1_input"),
+                vram=number(root / "mem_info_vram_used"), vram_total=number(root / "mem_info_vram_total"),
                 gtt=number(root / "mem_info_gtt_used"), busy_pct=number(root / "gpu_busy_percent"),
-                temp_c=hottest(hw), watts=power if power is not None else number(hw / "power1_input", 1e6))
+                watts=power if power is not None else number(hw / "power1_input", 1e6))
+    channels = {}
+    for path in hw.glob("temp*_label"):
+        label = (read(path) or "").lower()
+        if label == "memory":
+            label = "mem"
+        if label in labels:
+            channels.setdefault(label, []).append(path.name.removesuffix("_label"))
+    for label in labels:
+        matches = channels.get(label, [])
+        value = critical = None
+        status = "ambiguous_label" if matches else "missing_label"
+        if len(matches) == 1:
+            channel = matches[0]
+            value, status = temperature(hw / (channel + "_input"))
+            critical = number(hw / (channel + "_crit"), 1000)
+        data[label + "_c"] = value
+        data[label + "_status"] = status
+        data[label + "_hw_critical_c"] = critical if critical is not None and critical > 0 else None
+    return data
 
 
 def pressure():
@@ -109,6 +146,9 @@ def sample(cfg, group):
                 cpu_temp_c=max((v for v in temps if v is not None), default=None),
                 service=number(cg / "memory.current"), service_peak=number(cg / "memory.peak"),
                 **pressure())
-    for prefix, pci in (("", cfg.dedicated), ("igpu_", cfg.integrated)):
-        data.update({prefix + k: v for k, v in gpu(pci).items()})
+    for prefix, role, labels in GPU_SENSORS:
+        for key, value in gpu(getattr(cfg, role), labels).items():
+            # Keep existing memory, utilization and power column names.
+            legacy = prefix == "gpu" and key in ("vram", "vram_total", "gtt", "busy_pct", "watts")
+            data[key if legacy else f"{prefix}_{key}"] = value
     return data

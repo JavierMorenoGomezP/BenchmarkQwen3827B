@@ -112,8 +112,8 @@ class Guard(unittest.TestCase):
         self.assertIn("Sustained", self.guard.inspect(low)[1])
 
     def test_immediate(self):
-        for change in (dict(ram_available=3*GIB), dict(vram=22*GIB), dict(temp_c=96),
-                       dict(psi_full_avg10=22), dict(igpu_temp_c=97), dict(vram=None)):
+        for change in (dict(ram_available=3*GIB), dict(vram=22*GIB), dict(gpu_edge_c=96),
+                       dict(psi_full_avg10=22), dict(igpu_edge_c=97), dict(vram=None)):
             self.assertTrue(self.guard.inspect(dict(self.ok, **change))[1])
 
     def test_logs(self):
@@ -130,11 +130,12 @@ class Guard(unittest.TestCase):
             hw = root / "hwmon/hwmon99"
             hw.mkdir(parents=True)
             (root / "mem_info_vram_used").write_text("123")
+            (hw / "temp1_label").write_text("edge")
             (hw / "temp1_input").write_text("47000")
             (hw / "temp2_input").write_text("61000")
             (hw / "power1_average").write_text("5000000")
             data = hardware.gpu(Config().dedicated)
-            self.assertEqual((data["vram"], data["temp_c"], data["watts"]), (123, 61, 5))
+            self.assertEqual((data["vram"], data["edge_c"], data["watts"]), (123, 47, 5))
             self.assertIsNone(data["gtt"])
             self.assertIsNone(hardware.gpu(Config().integrated)["vram"])
 

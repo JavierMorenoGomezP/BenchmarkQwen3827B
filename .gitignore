@@ -6,5 +6,6 @@ build/
 dist/
 *.sqlite*
 results/
+/TestPlan/
 .coverage
 .pytest_cache/

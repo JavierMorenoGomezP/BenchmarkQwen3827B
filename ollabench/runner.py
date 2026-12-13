@@ -33,7 +33,7 @@ def preflight(cfg):
             (blocks if key == "dedicated" else warnings).append(f"Cannot verify AMDGPU at {gpu['pci']}")
     if data.get("igpu_vram_total") and data.get("vram_total", 0) and data["igpu_vram_total"] >= data["vram_total"]:
         blocks.append("Check PCI roles. The selected dedicated GPU has no more VRAM than the integrated GPU.")
-    for key in ("temp_c", "igpu_vram", "service", "psi_full_avg10", "gtt"):
+    for key in ("igpu_vram", "service", "psi_full_avg10", "gtt"):
         if data.get(key) is None:
             warnings.append(f"Unavailable metric {key}")
     if not info["modes"] or not info["limit"]:
@@ -128,7 +128,8 @@ class Runner:
         self.cfg, self.db, self.cid = cfg, db, cid
         self.client = Client(cfg)
         self.group = meta["system"]["service"]["cgroup"]
-        self.monitor = Monitor(db, cid, cfg, self.group)
+        self.monitor = Monitor(db, cid, cfg, self.group, meta["initial"])
+        self.guard = Watchdog(cfg, self.monitor.caps)
         self.owned = False
         self.rid = None
         self.before = None
@@ -137,7 +138,7 @@ class Runner:
     def snapshot(self, rid=None):
         data = hardware.sample(self.cfg, self.group)
         data["source"] = "boundary"
-        warnings, fatal = Watchdog(self.cfg).inspect(data)
+        warnings, fatal = self.guard.inspect(data, inference=rid is not None, advance=False)
         self.db.snapshot(self.cid, rid, data, warnings, fatal)
         if fatal:
             raise RuntimeError(fatal)

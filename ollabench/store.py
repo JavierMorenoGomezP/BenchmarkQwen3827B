@@ -5,6 +5,8 @@ import sqlite3
 import time
 from pathlib import Path
 
+from .config import THERMAL_KEYS
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS campaigns (
  id INTEGER PRIMARY KEY, started REAL, mode TEXT, state TEXT, reason TEXT,
@@ -94,6 +96,8 @@ class Store:
 
     def peaks(self, rid):
         keys = ["ram_used", "vram", "gtt", "igpu_vram", "igpu_gtt", "swap", "service", "temp_c"]
+        keys.extend(k + "_c" for k in THERMAL_KEYS)
+        keys.extend(["gpu_fan_rpm", "igpu_fan_rpm", "igpu_temp_c"])
         terms = [f"max(json_extract(data,'$.{k}')) AS peak_{k}" for k in keys]
         terms += ["min(json_extract(data,'$.ram_available')) AS min_ram_available",
                   "min(json_extract(data,'$.vram_total')-json_extract(data,'$.vram')) AS min_vram_free"]

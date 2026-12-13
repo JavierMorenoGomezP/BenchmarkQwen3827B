@@ -5,6 +5,7 @@ from pathlib import Path
 from statistics import median
 
 from .hardware import GIB
+from .config import GPU_SENSORS, THERMAL_KEYS
 
 
 def fmt(x, digits=2):
@@ -32,7 +33,7 @@ def save_csv(path, rows, defaults):
 def graph(path, title, xlabel, series, lines=False):
     colors = ["#007b75", "#ca550b", "#6742af", "#2364a5", "#a42e62"]
     pts = [(x, y) for rows in series.values() for x, y in rows if y is not None]
-    xmax = max([x for x, y in pts] + [1])
+    xmax = max([x for rows in series.values() for x, y in rows] + [1])
     ymax = max([y for x, y in pts] + [1]) * 1.08
     svg = ['<svg xmlns="http://www.w3.org/2000/svg" width="900" height="410" viewBox="0 0 900 410">',
            '<rect width="100%" height="100%" fill="white"/>',
@@ -49,13 +50,19 @@ def graph(path, title, xlabel, series, lines=False):
     for j, (name, rows) in enumerate(series.items()):
         color = colors[j % len(colors)]
         svg.append(f'<text x="{75+j*155}" y="61" fill="{color}">● {escape(name)}</text>')
-        points = [(75 + x / xmax * 775, 340 - y / ymax * 250) for x, y in rows if y is not None]
-        if lines:
-            coords = " ".join(f"{x:.2f},{y:.2f}" for x, y in points)
-            svg.append(f'<polyline points="{coords}" fill="none" stroke="{color}" stroke-width="1.7"/>')
-        if not lines or len(points) == 1:
-            for x, y in points:
-                svg.append(f'<circle cx="{x}" cy="{y}" r="4" fill="{color}" opacity=".72"/>')
+        # Missing samples break the line, including gaps during runtime suspend.
+        segment = []
+        for x, y in rows + [(None, None)]:
+            if y is not None:
+                segment.append((75 + x / xmax * 775, 340 - y / ymax * 250))
+                continue
+            if lines and len(segment) > 1:
+                coords = " ".join(f"{px:.2f},{py:.2f}" for px, py in segment)
+                svg.append(f'<polyline points="{coords}" fill="none" stroke="{color}" stroke-width="1.7"/>')
+            else:
+                for px, py in segment:
+                    svg.append(f'<circle cx="{px}" cy="{py}" r="4" fill="{color}" opacity=".72"/>')
+            segment = []
     path.write_text("\n".join(svg + ["</g></svg>"]))
 
 
@@ -99,6 +106,61 @@ def comparisons(passed):
                       f"of a {timed[0]['minutes']} min target. The last request can finish after the target."]
     return lines + ["", "Cache counts come from the API when exposed. Speed differences alone cannot establish "
                     "cache reuse. Compare paired phase C rows at the same context and budget for thinking effects.", ""]
+
+
+def thermals(out, samples, campaign):
+    config = campaign["config"]
+    lines = ["## GPU temperatures and cooling", ""]
+    legacy = "gpu_edge_warn_c" not in config and not any(
+        k + "_c" in s for s in samples for k in THERMAL_KEYS)
+    if legacy:
+        lines += ["Historical samples contain only the maximum for each GPU. "
+                  "Individual sensors, limits, RPM and runtime states were not recorded.", ""]
+    else:
+        lines += ["Temperatures are in °C. Limits show the lowest effective settings observed. "
+                  "Gaps in the graphs indicate unavailable readings.", "",
+                  "| GPU and PCI address | Sensor | Peak | Hardware critical | Warning | Critical | "
+                  "Missing / required samples |", "|---|---|---:|---:|---:|---:|---:|"]
+
+    def values(field):
+        return [s[field] for s in samples if s.get(field) is not None]
+
+    def series(field):
+        return [(s["ts"] - campaign["started"], s.get(field)) for s in samples]
+
+    temperatures, fans, states = {}, {}, []
+    for prefix, role, labels in GPU_SENSORS:
+        name = f"{role} {config[role]}"
+        if legacy:
+            temperatures[role] = series("temp_c" if prefix == "gpu" else "igpu_temp_c")
+            continue
+        required = [s for s in samples if s.get(prefix + "_thermal_required")]
+        for label in labels:
+            key = f"{prefix}_{label}"
+            temperatures[f"{prefix} {label}"] = series(key + "_c")
+            peak = max(values(key + "_c"), default=None)
+            hw = min(values(key + "_hw_critical_c"), default=None)
+            warn = min(values(key + "_warn_c"), default=None)
+            critical = min(values(key + "_critical_c"), default=None)
+            missing = sum(s.get(key + "_c") is None for s in required)
+            lines.append(f"| {name} | {label} | {fmt(peak)} | {fmt(hw)} | {fmt(warn)} | "
+                         f"{fmt(critical)} | {missing} / {len(required)} |")
+        rpm = values(prefix + "_fan_rpm")
+        fans[role] = series(prefix + "_fan_rpm")
+        speeds = f"{min(rpm)}–{max(rpm)} RPM" if rpm else "RPM unavailable"
+        status = ", ".join(sorted(set(values(prefix + "_runtime_status")))) or "unknown"
+        states.append(f"- {name} · {speeds} · runtime states {clean(status)}")
+    graph(out / "temperature.svg", "GPU temperatures · °C", "Elapsed seconds", temperatures, True)
+    lines += ["", *states, "", "![GPU temperatures](temperature.svg)"]
+    if not legacy:
+        graph(out / "fans.svg", "GPU fan speed · RPM", "Elapsed seconds", fans, True)
+        lines += ["![Fan speed](fans.svg)", ""]
+        alerts = dict.fromkeys(msg for s in samples for msg in json.loads(s["warning"])
+                               if "GPU " in msg and "°C" in msg)
+        if alerts:
+            lines += ["Distinct thermal warnings (see samples.csv for timestamps and repetitions)", ""]
+            lines.extend(f"- {clean(msg)}" for msg in alerts)
+    return lines + [""]
 
 
 def diagnostics(samples, events, releases, requests, config):
@@ -228,6 +290,7 @@ def generate(db, cid, root):
         lines.append(f"- #{r['id']} · {r['context']} · {r['occupancy']}% · {r['think']} · "
                      f"output {r['output']} · {clean(r['error'] or r['state'])}")
     lines.extend([""] + comparisons(passed))
+    lines.extend(thermals(out, samples, campaign))
     lines.extend([""] + diagnostics(samples, events, releases, reqs, campaign["config"]))
     warn_count = sum(bool(json.loads(s["warning"])) for s in samples)
     lines.extend(["", "## Confidence and coverage", "",

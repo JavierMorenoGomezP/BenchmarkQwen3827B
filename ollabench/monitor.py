@@ -8,6 +8,7 @@ import time
 from . import hardware, logs
 from .api import Client, matches, placement
 from .safety import Watchdog
+from .config import THERMAL_KEYS
 from .store import Store
 
 
@@ -37,11 +38,12 @@ def log_loop(path, cid, stop, since, journal):
         time.sleep(.7)
 
 
-def sample_loop(cfg, group, path, cid, stop, parent, since, sampler, journal):
+def sample_loop(cfg, group, path, cid, stop, parent, since, sampler, journal, caps):
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # Parent owns cancellation and cleanup.
     db = Store(path)
     client = Client(cfg)
-    guard = Watchdog(cfg)
+    guard = Watchdog(cfg, caps)
+    last_placement = None
     reader = threading.Thread(target=log_loop, args=(path, cid, stop, since, journal), daemon=True)
     reader.start()
     # Prime psutil's interval counter.
@@ -52,12 +54,13 @@ def sample_loop(cfg, group, path, cid, stop, parent, since, sampler, journal):
         rid = db.active(cid)
         data = sampler(cfg, group)
         data["source"] = "sampler"
-        warnings, fatal = guard.inspect(data)
+        warnings, fatal = guard.inspect(data, inference=rid is not None, last_placement=last_placement)
         if fatal:
             db.snapshot(cid, rid, data, warnings, fatal)
             return
         try:
             data.update(models(client, cfg))
+            last_placement = data["placement"]
             failures = 0
         except RuntimeError as exc:
             fatal = str(exc)
@@ -76,12 +79,14 @@ def sample_loop(cfg, group, path, cid, stop, parent, since, sampler, journal):
 
 
 class Monitor:
-    def __init__(self, db, cid, cfg, group):
+    def __init__(self, db, cid, cfg, group, initial):
         self.db, self.cid, self.cfg, self.group = db, cid, cfg, group
         ctx = mp.get_context("spawn")
+        self.caps = ctx.Array("d", [initial.get(k + "_critical_c", getattr(cfg, k + "_critical_c"))
+                                    for k in THERMAL_KEYS])
         self.stop = ctx.RawValue("b", 0)
         self.process = ctx.Process(target=sample_loop, daemon=True, args=(
-            cfg, group, db.path, cid, self.stop, os.getpid(), time.time(), hardware.sample, logs.journal))
+            cfg, group, db.path, cid, self.stop, os.getpid(), time.time(), hardware.sample, logs.journal, self.caps))
 
     def start(self):
         self.since = time.time()

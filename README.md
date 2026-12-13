@@ -67,10 +67,23 @@ Select 10, 30 or 60 minutes in the default configuration. Choose one duration pe
 |---|---:|---:|
 | Available system RAM | ≤ 6 GiB | ≤ 4 GiB |
 | Dedicated VRAM free | ≤ 3 GiB | ≤ 2 GiB |
-| Hottest reported temperature on either GPU | ≥ 88 °C | ≥ 95 °C |
+| RX 7900 XTX edge (`gpu_edge`) | ≥ 80 °C | ≥ 90 °C |
+| RX 7900 XTX junction (`gpu_junction`) | ≥ 95 °C | ≥ 105 °C |
+| RX 7900 XTX memory (`gpu_mem`) | ≥ 90 °C | ≥ 100 °C |
+| Integrated Radeon edge (`igpu_edge`) | ≥ 85 °C | ≥ 95 °C |
 | Memory PSI full avg10 | ≥ 5% | ≥ 20% |
 
 The independent process samples approximately once per second from before the first load until cleanup. Additional request boundary snapshots improve coverage for short calls. Three consecutive sampler warnings on a single signal stop the run. Critical readings, missing required memory metrics, a lost or stale sampler, observed serious driver faults, OOM events and input truncation alerts stop it immediately upon detection. A serious driver or OOM event in the preceding two minutes also blocks preflight. Journal visibility depends on OS permissions and retention. Unavailable metrics are null or blank. No sampling frequency guarantees detection of a brief spike.
+
+### AMD temperature monitoring
+
+Each GPU is identified by its configured PCI address. The sampler reads the [AMDGPU hwmon channels](https://docs.kernel.org/gpu/amdgpu/thermal.html) by `temp*_label`, matching each input and critical limit by channel within that device. Channel order can change. A junction reading of 91 °C is below warning, while an edge reading of 91 °C on the same dedicated GPU stops the campaign immediately. Warnings and cancellations identify the GPU, PCI address, sensor, reading and effective threshold. Each sensor has its own consecutive-warning counter. Boundary snapshots check critical limits without adding to a warning streak.
+
+Use the table's prefixes with `_warn_c` and `_critical_c` in [benchmark.toml](benchmark.toml). Replace the old global `gpu_warn_c` and `gpu_critical_c` keys in custom TOML files. The warning must be lower than the critical threshold. The lowest positive hardware critical limit observed during preflight or the run caps the configured critical threshold for that sensor. If this leaves the warning at or above the cap, the effective warning moves 1 °C below it. A missing hardware limit leaves the last cap in place. If no hardware limit has been reported, the configured threshold applies.
+
+A suspended idle GPU may return `EBUSY` (errno 16). Missing readings then stay blank and do not count as thermal failures. A positive GPU busy reading makes that GPU's sensors required even if its power state says suspended. During inference, the dedicated GPU's three sensors are required when awake or when GPU or mixed placement was last observed. A suspended device may take time to wake during model loading. The integrated edge sensor is also required during inference if its utilization is unknown and it is not suspended. Missing readings on an awake, idle GPU are flagged for review.
+
+For each required sensor, `thermal_missing_samples` consecutive misses (default 3 periodic samples) trigger cancellation and the usual unload verification. A valid reading or an idle interval resets that missing-reading counter. Missing labels, ambiguous labels, invalid values and read errors leave the temperature unavailable. No temperature is inferred from a different channel. Fan RPM and hardware limit availability do not gate inference. The application only reads sysfs and never changes runtime power management, fan curves or thermal limits.
 
 Requests are sequential. A per-user lock prevents overlapping runs of this tool. Other Ollama clients are outside that lock, particularly clients sharing the same model. Keep them idle. Default request timeout is 300 seconds. A failed HTTP request, incomplete stream, context mismatch, unsafe count, bad answer, or unverified unload ends the run. A wrong answer fails the quality check and does not by itself prove a hardware fault.
 
@@ -102,8 +115,13 @@ Open `results/campaign-ID/report.md` alongside its SVG graphs. Each report cover
 - `metadata.json` includes the plan, skips, configuration, local model metadata, hardware and preflight readings. Review local artifacts before sharing them. Service logs and model templates can contain sensitive text.
 - `requests.csv` and `requests.json` record settings, prompt hash, expected and actual answers, token counts, sampled peaks and streaming timings. First reasoning and answer times are seconds to the first nonempty chunk of each type. Trace and answer lengths are characters. The reasoning text itself is discarded. [Ollama chat metrics](https://docs.ollama.com/api/chat) provide combined generation counts and durations in nanoseconds. Prompt throughput subtracts explicitly reported cache hits. When cache counts are absent, rates may include reuse.
 - `samples.csv` contains Unix timestamps in seconds, memory in bytes, temperatures in °C, power in watts, CPU and GPU utilization in percent and memory pressure data. Service memory uses cgroup v2. Service lifetime peak and sampled per-request peak are separate.
+- `temperature.svg` and `fans.svg` show readings over time with gaps for missing samples. The Markdown report lists sensor peaks, hardware and effective limits, required-reading coverage, fan RPM ranges and observed runtime states. In `samples.csv` each sensor prefix has `_c`, `_status`, `_hw_critical_c`, `_warn_c` and `_critical_c` fields. The `gpu` and `igpu` prefixes carry `_pci`, `_runtime_status`, `_fan_rpm` and `_thermal_required`. Request exports include individual peaks such as `peak_gpu_junction_c`.
 - `events.json` contains matched kernel, GNOME and Ollama messages. `releases.json` records before-load and after-unload snapshots and verification. Positive deltas can reflect cache retention, other desktop activity or delayed release. Look for repeated growth across comparable requests. Driver errors near healthy sampled headroom merit investigation even when the sampler did not see exhaustion.
 - [Running model metadata](https://docs.ollama.com/api/ps) gives effective context and model byte accounting. Equal positive total and VRAM byte counts indicate reported GPU residency. A positive smaller VRAM count indicates partial offload. GTT is tracked independently and cannot identify the quantity of CPU-resident weights.
+
+### Historical results
+
+Thermal fields live in the existing SQLite JSON records. No schema change or backfill is required. Earlier campaigns retain their recorded outcomes. Historical `temp_c` and `igpu_temp_c` fields are maxima with no sensor identity. For example, an old 91 °C maximum alone cannot establish which threshold would apply today. To regenerate an old report separately while keeping its original files, use `python -m ollabench --out results/review report 5`.
 
 ### Prompt methodology
 
