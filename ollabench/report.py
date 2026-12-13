@@ -4,7 +4,7 @@ from html import escape
 from pathlib import Path
 from statistics import median
 
-from .hardware import GIB
+from .hardware import GIB, junction_edge_delta
 from .config import GPU_SENSORS, THERMAL_KEYS
 
 
@@ -108,6 +108,61 @@ def comparisons(passed):
                     "cache reuse. Compare paired phase C rows at the same context and budget for thinking effects.", ""]
 
 
+def cooling_summary(samples, interval):
+    """Summarize paired observations without affecting watchdog decisions."""
+    peak = sustained = None
+    window, run, episodes = [], [], []
+    previous = None
+    for sample in samples:
+        delta = sample["gpu_junction_edge_delta_c"]
+        if delta is not None:
+            peak = delta if peak is None else max(peak, delta)
+        if sample.get("source") != "sampler":
+            continue
+        ts = sample["ts"]
+        if delta is None or (previous is not None and not 0 < ts - previous <= 2 * interval):
+            window, run = [], []
+        previous = ts
+        if delta is None:
+            continue
+        window = (window + [delta])[-3:]
+        if len(window) == 3:
+            floor = min(window)
+            sustained = floor if sustained is None else max(sustained, floor)
+        if delta > 30:
+            run.append(sample)
+            if len(run) == 3:
+                episodes.append(run)
+        else:
+            run = []
+    return peak, sustained, episodes
+
+
+def cooling_report(samples, campaign):
+    config = campaign["config"]
+    peak, sustained, episodes = cooling_summary(samples, config["sample_seconds"])
+    lines = ["### Dedicated GPU junction minus edge", ""]
+    if peak is None:
+        return lines + ["No paired readings available.", ""]
+    lines += [f"- Maximum difference across paired readings · **{peak:g} °C**",
+              "- Highest difference maintained for three consecutive periodic readings · "
+              + (f"**{sustained:g} °C**" if sustained is not None else "insufficient data"), ""]
+    if not episodes:
+        return lines + ["No sustained difference above 30 °C was observed.", ""]
+    lines += [f"**Cooling investigation recommended for {config['dedicated']}.** "
+              "The difference exceeded 30 °C for at least three consecutive periodic readings. "
+              "This advisory does not stop inference or establish hardware failure.", "",
+              "| Requests | Samples | First to last reading (s) | Minimum °C | Median °C | Maximum °C |",
+              "|---|---:|---:|---:|---:|---:|"]
+    for run in episodes:
+        requests = dict.fromkeys(str(s["request"]) for s in run if s.get("request") is not None)
+        values = [s["gpu_junction_edge_delta_c"] for s in run]
+        span = run[-1]["ts"] - run[0]["ts"]
+        lines.append(f"| {', '.join(requests) or '—'} | {len(run)} | {span:.2f} | "
+                     f"{min(values):g} | {median(values):g} | {max(values):g} |")
+    return lines + [""]
+
+
 def thermals(out, samples, campaign):
     config = campaign["config"]
     lines = ["## GPU temperatures and cooling", ""]
@@ -155,6 +210,10 @@ def thermals(out, samples, campaign):
     if not legacy:
         graph(out / "fans.svg", "GPU fan speed · RPM", "Elapsed seconds", fans, True)
         lines += ["![Fan speed](fans.svg)", ""]
+        lines.extend(cooling_report(samples, campaign))
+        graph(out / "junction-edge.svg", "Dedicated GPU junction minus edge · °C", "Elapsed seconds",
+              {"Difference": series("gpu_junction_edge_delta_c")}, True)
+        lines += ["![Junction minus edge](junction-edge.svg)", ""]
         alerts = dict.fromkeys(msg for s in samples for msg in json.loads(s["warning"])
                                if "GPU " in msg and "°C" in msg)
         if alerts:
@@ -223,6 +282,7 @@ def generate(db, cid, root):
         r.update(db.peaks(r["id"]))
     for s in samples:
         s.update(json.loads(s.pop("data")))
+        s.setdefault("gpu_junction_edge_delta_c", junction_edge_delta(s))
     for r in releases:
         r["details"] = json.loads(r["details"])
     for filename, obj in (("metadata", campaign), ("events", events), ("releases", releases), ("requests", reqs)):

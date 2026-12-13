@@ -8,7 +8,7 @@ from unittest.mock import patch
 from ollabench import hardware
 from ollabench.config import Config
 from ollabench.hardware import GIB
-from ollabench.report import generate, graph
+from ollabench.report import cooling_report, cooling_summary, generate, graph
 from ollabench.safety import Watchdog
 from ollabench.store import Store
 
@@ -59,6 +59,7 @@ class Hardware(unittest.TestCase):
             self.assertEqual(data[key + "_c"], value)
             self.assertEqual(data[key + "_hw_critical_c"], limit)
         self.assertEqual(data["gpu_fan_rpm"], 1540)
+        self.assertEqual(data["gpu_junction_edge_delta_c"], 29)
         self.assertIsNone(data["igpu_fan_rpm"])
         self.assertEqual(data["gpu_runtime_status"], "active")
         self.assertNotIn("temp_c", data)
@@ -76,6 +77,7 @@ class Hardware(unittest.TestCase):
             data = hardware.sample(self.cfg, "test-fixture")
         self.assertEqual(data["gpu_edge_status"], "EBUSY")
         self.assertIsNone(data["gpu_edge_c"])
+        self.assertIsNone(data["gpu_junction_edge_delta_c"])
         self.assertIsNone(data["gpu_fan_rpm"])
         guard = Watchdog(self.cfg)
         for _ in range(6):
@@ -92,7 +94,7 @@ class Hardware(unittest.TestCase):
 
 class Thermals(unittest.TestCase):
     def test_limits_by_label(self):
-        for key, pci, warn, crit in (("gpu_edge", "03", 80, 90), ("gpu_junction", "03", 95, 105),
+        for key, pci, warn, crit in (("gpu_edge", "03", 80, 90), ("gpu_junction", "03", 100, 105),
                                      ("gpu_mem", "03", 90, 100), ("igpu_edge", "0e", 85, 95)):
             with self.subTest(sensor=key):
                 guard = Watchdog(Config())
@@ -152,6 +154,52 @@ class Thermals(unittest.TestCase):
         data = normal(gpu_runtime_status="suspended", busy_pct=None, gpu_edge_c=None, placement="mixed")
         guard = Watchdog(Config(thermal_missing_samples=1))
         self.assertIn("edge unavailable", guard.inspect(data, inference=True)[1])
+
+
+class Cooling(unittest.TestCase):
+    @staticmethod
+    def samples(*deltas):
+        return [dict(ts=i, source="sampler", request=26, gpu_junction_edge_delta_c=d)
+                for i, d in enumerate(deltas)]
+
+    def test_campaign_8_pattern_advisory_only(self):
+        guard = Watchdog(Config())
+        old = Watchdog(Config(gpu_junction_warn_c=95))
+        samples = self.samples(35, 37, 38, 37, 38, 38, 37)
+        for edge in (57, 57, 58):
+            data = normal(gpu_junction_c=95, gpu_edge_c=edge, gpu_mem_c=70)
+            self.assertEqual(guard.inspect(data, inference=True), ([], None))
+            _, old_stop = old.inspect(data)
+        self.assertIn("junction 95°C", old_stop)
+        peak, sustained, episodes = cooling_summary(samples, 1)
+        self.assertEqual((peak, sustained, len(episodes[0])), (38, 37, 7))
+        lines = cooling_report(samples, {"config": {"sample_seconds": 1, "dedicated": Config().dedicated}})
+        self.assertIn("Cooling investigation recommended", "\n".join(lines))
+        self.assertIn("| 26 | 7 | 6.00 | 35 | 37 | 38 |", lines)
+
+    def test_strict_threshold_and_isolated_spikes(self):
+        self.assertEqual(cooling_summary(self.samples(30, 38, 39, 30, 40), 1), (40, 30, []))
+        self.assertEqual(cooling_summary(self.samples(None, None), 1), (None, None, []))
+        self.assertEqual(cooling_summary(self.samples(35, 36, None, 37), 1), (37, None, []))
+
+    def test_boundary_and_gap_do_not_manufacture_streak(self):
+        samples = self.samples(37, 42, 38, 36)
+        samples[1]["source"] = "boundary"
+        samples[3]["ts"] = 10
+        self.assertEqual(cooling_summary(samples, 1), (42, None, []))
+
+    def test_pairing_and_precision(self):
+        for edge, junction, expected in [(None, 95, None), (58, None, None),
+                                         (58, 58, 0), (57.1, 87.1, 30), (58, 95, 37)]:
+            data = normal(gpu_edge_c=edge, gpu_junction_c=junction)
+            self.assertEqual(hardware.junction_edge_delta(data), expected)
+
+    def test_historical_request_peak_uses_simultaneous_pairs(self):
+        db = Store(":memory:")
+        self.addCleanup(db.db.close)
+        for edge, junction in [(54, 92), (58, 95), (None, 100)]:
+            db.snapshot(8, 26, normal(gpu_edge_c=edge, gpu_junction_c=junction))
+        self.assertEqual(db.peaks(26)["peak_gpu_junction_edge_delta_c"], 38)
 
 
 class Compatibility(unittest.TestCase):

@@ -36,7 +36,7 @@ class Config:
     vram_critical_gib: float = 2
     gpu_edge_warn_c: float = 80
     gpu_edge_critical_c: float = 90
-    gpu_junction_warn_c: float = 95
+    gpu_junction_warn_c: float = 100
     gpu_junction_critical_c: float = 105
     gpu_mem_warn_c: float = 90
     gpu_mem_critical_c: float = 100

@@ -99,6 +99,9 @@ class Store:
         keys.extend(k + "_c" for k in THERMAL_KEYS)
         keys.extend(["gpu_fan_rpm", "igpu_fan_rpm", "igpu_temp_c"])
         terms = [f"max(json_extract(data,'$.{k}')) AS peak_{k}" for k in keys]
-        terms += ["min(json_extract(data,'$.ram_available')) AS min_ram_available",
+        # Older per-sensor campaigns have the pair but no stored difference.
+        terms += ["""max(round(json_extract(data,'$.gpu_junction_c') -
+                               json_extract(data,'$.gpu_edge_c'), 3)) AS peak_gpu_junction_edge_delta_c""",
+                  "min(json_extract(data,'$.ram_available')) AS min_ram_available",
                   "min(json_extract(data,'$.vram_total')-json_extract(data,'$.vram')) AS min_vram_free"]
         return dict(self.sql("SELECT " + ",".join(terms) + " FROM samples WHERE request=?", (rid,)).fetchone())

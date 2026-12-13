@@ -136,6 +136,12 @@ def system(cfg):
                 boot=read(Path("/proc/sys/kernel/random/boot_id")))
 
 
+def junction_edge_delta(data):
+    """Subtract paired readings at hwmon's millidegree resolution."""
+    junction, edge = data.get("gpu_junction_c"), data.get("gpu_edge_c")
+    return round(junction - edge, 3) if junction is not None and edge is not None else None
+
+
 def sample(cfg, group):
     vm, swap = psutil.virtual_memory(), psutil.swap_memory()
     cg = Path("/sys/fs/cgroup") / group.lstrip("/")
@@ -151,4 +157,5 @@ def sample(cfg, group):
             # Keep existing memory, utilization and power column names.
             legacy = prefix == "gpu" and key in ("vram", "vram_total", "gtt", "busy_pct", "watts")
             data[key if legacy else f"{prefix}_{key}"] = value
+    data["gpu_junction_edge_delta_c"] = junction_edge_delta(data)
     return data

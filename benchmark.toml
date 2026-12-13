@@ -26,7 +26,7 @@ psi_critical_pct = 20
 # AMD hwmon labels. The hardware critical limit also caps each sensor.
 gpu_edge_warn_c = 80
 gpu_edge_critical_c = 90
-gpu_junction_warn_c = 95
+gpu_junction_warn_c = 100
 gpu_junction_critical_c = 105
 gpu_mem_warn_c = 90
 gpu_mem_critical_c = 100

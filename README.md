@@ -68,7 +68,7 @@ Select 10, 30 or 60 minutes in the default configuration. Choose one duration pe
 | Available system RAM | ≤ 6 GiB | ≤ 4 GiB |
 | Dedicated VRAM free | ≤ 3 GiB | ≤ 2 GiB |
 | RX 7900 XTX edge (`gpu_edge`) | ≥ 80 °C | ≥ 90 °C |
-| RX 7900 XTX junction (`gpu_junction`) | ≥ 95 °C | ≥ 105 °C |
+| RX 7900 XTX junction (`gpu_junction`) | ≥ 100 °C | ≥ 105 °C |
 | RX 7900 XTX memory (`gpu_mem`) | ≥ 90 °C | ≥ 100 °C |
 | Integrated Radeon edge (`igpu_edge`) | ≥ 85 °C | ≥ 95 °C |
 | Memory PSI full avg10 | ≥ 5% | ≥ 20% |
@@ -119,9 +119,17 @@ Open `results/campaign-ID/report.md` alongside its SVG graphs. Each report cover
 - `events.json` contains matched kernel, GNOME and Ollama messages. `releases.json` records before-load and after-unload snapshots and verification. Positive deltas can reflect cache retention, other desktop activity or delayed release. Look for repeated growth across comparable requests. Driver errors near healthy sampled headroom merit investigation even when the sampler did not see exhaustion.
 - [Running model metadata](https://docs.ollama.com/api/ps) gives effective context and model byte accounting. Equal positive total and VRAM byte counts indicate reported GPU residency. A positive smaller VRAM count indicates partial offload. GTT is tracked independently and cannot identify the quantity of CPU-resident weights.
 
+### Junction-to-edge cooling diagnostic
+
+The dedicated GPU's `gpu_junction_warn_c` defaults to 100 °C. Its critical stop remains 105 °C. The cooling diagnostic is independent of these limits and never cancels a request.
+
+`gpu_junction_edge_delta_c` in `samples.csv` is junction minus edge in the same sample. Missing pairs stay blank. The request exports include `peak_gpu_junction_edge_delta_c`. The report shows a time series in `junction-edge.svg`, the maximum across all valid pairs, and the highest difference maintained across three consecutive periodic readings (the largest three-reading minimum).
+
+Three consecutive periodic differences **strictly above 30 °C** trigger a cooling investigation advisory. The report lists each episode's sample count, elapsed time between first and last readings, and minimum, median and maximum differences. Boundary snapshots contribute to the maximum only. Missing periodic readings and gaps over twice the configured sampling interval break a streak. A brief spike alone does not establish a cooling problem.
+
 ### Historical results
 
-Thermal fields live in the existing SQLite JSON records. No schema change or backfill is required. Earlier campaigns retain their recorded outcomes. Historical `temp_c` and `igpu_temp_c` fields are maxima with no sensor identity. For example, an old 91 °C maximum alone cannot establish which threshold would apply today. To regenerate an old report separately while keeping its original files, use `python -m ollabench --out results/review report 5`.
+Thermal fields live in the existing SQLite JSON records. No schema change or backfill is required. Earlier campaigns retain their original thresholds and outcomes. Reports compute differences from historical paired readings when available. Historical `temp_c` and `igpu_temp_c` maxima alone cannot identify the sensor or the difference. To regenerate an old report separately while keeping its original files, use `python -m ollabench --out results/review report 8`.
 
 ### Prompt methodology
 

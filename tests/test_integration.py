@@ -168,12 +168,14 @@ class Integration(unittest.TestCase):
         with (path.parent / "samples.csv").open() as f:
             sample = next(csv.DictReader(f))
             self.assertEqual(sample["gpu_mem_hw_critical_c"], "108")
+            self.assertEqual(sample["gpu_junction_edge_delta_c"], "29")
             self.assertEqual(sample["gpu_runtime_status"], "active")
         with (path.parent / "requests.csv").open() as f:
             request = next(csv.DictReader(f))
             self.assertEqual(request["peak_gpu_junction_c"], "91")
+            self.assertEqual(request["peak_gpu_junction_edge_delta_c"], "29.0")
             self.assertEqual(request["peak_gpu_fan_rpm"], "1020")
-        for key in ("memory", "generation", "prompt", "temperature", "fans"):
+        for key in ("memory", "generation", "prompt", "temperature", "fans", "junction-edge"):
             ET.parse(path.parent / f"{key}.svg")
 
     def test_thinking(self):
