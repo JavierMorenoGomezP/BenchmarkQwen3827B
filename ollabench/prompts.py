@@ -25,7 +25,65 @@ def estimate(text):
     return len(re.findall(r"[a-zA-Z]+|[0-9]|[^\w \t]", text))
 
 
+def long_reasoning_task(case, seed):
+    rng = random.Random(seed + case["variant"])
+    codes = rng.sample(["lime", "red", "gold", "blue", "pink", "gray", "green", "black"], 3)
+    records, ticket_lines = [], []
+    for i in range(1, 33):
+        booked = rng.randint(4, 12)
+        cancelled = rng.randint(0, booked - 1)
+        urgent = rng.choice([True, False])
+        note = rng.choice(LINES)
+        tid = f"T{i:02d}"
+        ticket_lines.append(
+            f"Ticket {tid}: booked={booked}; cancelled={cancelled}; "
+            f"immediate={'yes' if urgent else 'no'}; note={note}\n"
+        )
+        records.append(dict(id=tid, seats=booked-cancelled,
+                            priority="urgent" if urgent else "routine", note=note))
+    expected = dict(start=codes[0], middle=codes[1], end=codes[2],
+                    total_seats=sum(r["seats"] for r in records), records=records)
+    intro = (
+        "Read this synthetic group chat. Ignore ordinary chat lines. "
+        "Return one JSON object with exactly five keys: start, middle, end "
+        "(the three check words), total_seats (sum of seats across all tickets), "
+        "and records (array of all 32 tickets in ascending ID order). "
+        "Each record must have id, seats (booked minus cancelled), "
+        "priority (urgent if immediate=yes, routine otherwise), and note "
+        "(copy note exactly, including punctuation). Do not omit records.\n"
+    )
+    sections = [
+        f"Start check word: {codes[0]}.\n" + "".join(ticket_lines[:11]),
+        f"Middle check word: {codes[1]}.\n" + "".join(ticket_lines[11:22]),
+        f"End check word: {codes[2]}.\n" + "".join(ticket_lines[22:]),
+    ]
+    tail = "Return the complete JSON object, including every ticket."
+    remaining = case["target"] - estimate(intro + "".join(sections) + tail)
+    if remaining < 0:
+        return None
+    parts = [intro]
+    for section in sections:
+        space = remaining // 3
+        while space >= 18:
+            line = f"{rng.choice(NAMES)}: {rng.choice(LINES)}\n"
+            cost = estimate(line)
+            if cost > space:
+                break
+            parts.append(line)
+            space -= cost
+        parts.append(section)
+    text = "".join(parts) + tail
+    return text, expected, dict(estimated_input=estimate(text),
+                                prompt_sha256=hashlib.sha256(text.encode()).hexdigest())
+
+
 def task(case, seed):
+    # Phase C compares all advertised modes on the same transcript.
+    if (case.get("phase") in ("B", "D") and case["think"] == "xhigh"
+            and case["output"] in (4096, 6144)):
+        long_task = long_reasoning_task(case, seed)
+        if long_task is not None:
+            return long_task
     rng = random.Random(seed + case["variant"])
     codes = rng.sample(["lime", "red", "gold", "blue", "pink", "gray", "green", "black"], 3)
     urgent = rng.choice([True, False])

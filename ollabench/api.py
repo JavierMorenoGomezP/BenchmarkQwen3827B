@@ -121,7 +121,7 @@ def discover(client):
         lengths = [v for k, v in info.items() if k.endswith(".context_length")]
         limit = min(lengths, default=None)
     values = (show.get("thinking") or {}).get("values", [])
-    modes = [x for x in (False, "low", "medium", "high", True)
+    modes = [x for x in (False, "low", "medium", "high", "xhigh", True)
              if any(type(x) is type(v) and x == v for v in values)]
     return dict(version=version, tag=tag, show=show, limit=limit, modes=modes,
                 quantization=show.get("details", {}).get("quantization_level"),

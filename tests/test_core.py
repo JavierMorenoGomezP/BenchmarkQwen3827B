@@ -50,10 +50,23 @@ class Planning(unittest.TestCase):
         self.assertEqual({c["occupancy"] for c in cases if c["phase"] == "B"}, {10, 50, 80, 90})
 
     def test_pairing(self):
-        cases, _ = plan(self.cfg, "full", 131072, self.levels, phase="C")
-        self.assertEqual(len(cases), 12)
+        cases, _ = plan(self.cfg, "full", 131072, [*self.levels, "xhigh"], phase="C")
+        self.assertEqual(len(cases), 15)
         self.assertEqual({c["output"] for c in cases}, {512, 2048, 4096})
         self.assertEqual(len({task(c, 11)[0] for c in cases}), 1)
+
+    def test_xhigh_endurance_prompt_fits_target(self):
+        cfg = replace(self.cfg, outputs=(*self.cfg.outputs, 6144))
+        for context, occupancy, output, records in ((8192, 10, 4096, 0), (16384, 50, 6144, 32)):
+            with self.subTest(context=context, occupancy=occupancy, output=output):
+                cases, _ = plan(cfg, "endurance", context, [False, "xhigh"], stress=True,
+                                context=context, thinking="xhigh", output=output, occupancy=occupancy)
+                case = cases[-1]
+                prompt, answer, stats = task(case, cfg.seed)
+                self.assertEqual(task(case, cfg.seed), (prompt, answer, stats))
+                self.assertLessEqual(stats["estimated_input"], case["target"])
+                self.assertEqual(len(answer.get("records", [])), records)
+                self.assertEqual(score(json.dumps(answer), answer), 5)
 
     def test_opt_ins(self):
         cases, _ = plan(self.cfg, "full", 131072, self.levels)

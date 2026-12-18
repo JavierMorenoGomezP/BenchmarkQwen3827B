@@ -43,7 +43,7 @@ def parser():
             sub.add_argument("--phase", choices=list("ABCDE"))
         if action == "endurance":
             sub.add_argument("--minutes", type=positive, default=10)
-            sub.add_argument("--thinking", choices=["disabled", "low", "medium", "high", "enabled"])
+            sub.add_argument("--thinking", choices=["disabled", "low", "medium", "high", "xhigh", "enabled"])
             sub.add_argument("--output", type=positive)
             sub.add_argument("--occupancy", type=positive)
         else:
@@ -56,7 +56,7 @@ def parser():
 
 def matrix(args, cfg, meta=None):
     info = meta["ollama"] if meta else dict(limit=max(cfg.contexts),
-                                           modes=[False, "low", "medium", "high", True])
+                                           modes=[False, "low", "medium", "high", "xhigh", True])
     opts = {k: v for k, v in vars(args).items() if k in
             ("context", "phase", "minutes", "thinking", "output", "occupancy")}
     if "thinking" in opts:
