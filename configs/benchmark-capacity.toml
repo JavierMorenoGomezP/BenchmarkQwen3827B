@@ -1,0 +1,36 @@
+endpoint = "http://127.0.0.1:11434"
+model = "qwen3.8:27b"
+dedicated = "0000:03:00.0"
+integrated = "0000:0e:00.0"
+contexts = [4096, 8192, 16384, 32768, 49152, 65536, 98304, 131072]
+occupancy = [10, 50, 80, 90]
+outputs = [512, 2048, 4096]
+template_tokens = 128
+seed = 7900
+endurance_minutes = [10, 30, 60]
+# Only applied to explicit --phase E. Adjust for the installed model.
+gpu_layers = 24
+sample_seconds = 1.0
+request_seconds = 300
+release_seconds = 3
+
+# Sustained warnings stop the campaign. Critical limits stop at first observation.
+warning_samples = 3
+ram_warn_gib = 6
+ram_critical_gib = 4
+vram_warn_gib = 2
+vram_critical_gib = 1
+psi_warn_pct = 5
+psi_critical_pct = 20
+
+# AMD hwmon labels. The hardware critical limit also caps each sensor.
+gpu_edge_warn_c = 80
+gpu_edge_critical_c = 90
+gpu_junction_warn_c = 100
+gpu_junction_critical_c = 105
+gpu_mem_warn_c = 90
+gpu_mem_critical_c = 100
+igpu_edge_warn_c = 85
+igpu_edge_critical_c = 95
+# Consecutive required samples with no reading before stopping.
+thermal_missing_samples = 3

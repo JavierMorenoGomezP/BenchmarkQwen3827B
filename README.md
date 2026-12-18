@@ -4,6 +4,29 @@ A Linux command-line benchmark for local Ollama models on an AMD desktop. It mea
 
 **A watchdog cannot prevent a kernel hang, black screen or GPU reset.** Save your work, close other inference clients and review the limits in [benchmark.toml](benchmark.toml) before starting. Start small. An unexpected exit may leave an active Ollama runner.
 
+## Project layout
+
+Run commands from the project root. The CLI reads `benchmark.toml` by default. To preview a different profile offline, run `python -m ollabench --config configs/benchmark-c19.toml quick --dry-run`.
+
+| Location | Contents |
+| --- | --- |
+| `ollabench/`, `tests/` | Python package and automated tests |
+| `configs/` | Campaign 19 and capacity profiles |
+| `scripts/campaigns/` | Numbered experiment recipes and historical reproductions |
+| `scripts/suites/` | Block A, Qwen, quality and xhigh runners |
+| `scripts/diagnostics/`, `scripts/maintenance/` | Incident collection, reboot recovery and local Ollama setup |
+| `results/` | SQLite history, preflight checks and individual campaign reports |
+| `results/suites/`, `results/block-a/` | Timestamped runs, pilot data and their archives |
+| `thermal-test/` | Thermal measurements and campaign bundles in `archives/` |
+| `diagnostics/` | Incident reports, logs and diagnostic archives |
+| `TestPlan/` | Local test notes |
+
+The [Campaign 19 profile](configs/benchmark-c19.toml) adds a 6,144-token output budget. The [capacity profile](configs/benchmark-capacity.toml) lowers the VRAM warning and critical thresholds to 2 GiB and 1 GiB. Select it explicitly with `--config` for capacity experiments.
+
+Use the benchmark CLI for new runs. Historical campaign recipes can require the exact source hashes, hardware settings and files from a previous campaign. Use the source snapshot from that run when replaying it. Review individual scripts before launching them. Some change system settings, patch source files or schedule a shutdown. The eight-hour Qwen runners require a fresh `--check` after a script change.
+
+For recovery, pass the run directory including its parent folders. Run `python scripts/diagnostics/recover_qwen_reboot.py --list` to see the available large-context runs.
+
 ## Set up and preview
 
 Use Python 3.11 or newer with SQLite JSON support and psutil. The only Python runtime dependency is declared in [pyproject.toml](pyproject.toml). An existing Python environment with psutil can run the package directly from this directory. For an isolated installation, run these commands from the project root.
@@ -59,7 +82,11 @@ Timed endurance requires `--allow-stress`. The chosen configuration first has to
 python -m ollabench endurance --allow-stress --minutes 10 --context 8192 --occupancy 50 --output 512 --thinking disabled
 ```
 
-Select 10, 30 or 60 minutes in the default configuration. Choose one duration per campaign. Both opt-ins are required for large timed runs. Available thinking selectors are `disabled`, `enabled`, `low`, `medium`, and `high`. Enabled means literal boolean true. Named levels are sent only when listed by [Ollama's thinking discovery API](https://docs.ollama.com/capabilities/thinking). A general thinking capability flag is insufficient to identify named levels. Missing or unrecognized thinking metadata blocks inference. A model that lacks false skips A and explicitly uses its first supported baseline in the other phases. Check the printed plan.
+Select 10, 30 or 60 minutes in the default configuration. Choose one duration per campaign. Both opt-ins are required for large timed runs. Available thinking selectors are `disabled`, `enabled`, `low`, `medium`, `high`, and `xhigh`. Enabled means literal boolean true. Named levels are sent only when listed by [Ollama's thinking discovery API](https://docs.ollama.com/capabilities/thinking). A general thinking capability flag is insufficient to identify named levels. Missing or unrecognized thinking metadata blocks inference. A model that lacks false skips A and explicitly uses its first supported baseline in the other phases. Check the printed plan.
+
+With `xhigh` and a 4,096- or 6,144-token output budget, endurance uses a 32-ticket reasoning task when the input target can hold it. Smaller targets use the standard transcript. Phase C uses the same transcript across thinking modes.
+
+The C20, C36 and C37 reproduction policies can continue their timed segment after a recorded answer-quality failure. They still stop on resource, placement or request failures. Any continued quality failure marks the campaign failed and gives the CLI a nonzero exit status.
 
 ## Safety and interruption
 
