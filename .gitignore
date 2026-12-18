@@ -7,5 +7,13 @@ dist/
 *.sqlite*
 results/
 /TestPlan/
+/backups/
+/diagnostics/
+/installers/
+/thermal-test/
+/scripts/maintenance/fix_ollabench_journal.py
+.env
+.env.*
+!.env.example
 .coverage
 .pytest_cache/
