@@ -35,7 +35,7 @@ def fake_sample(cfg, group):
                 sampler_pid=os.getpid())
 
 
-def fake_journal(since):
+def fake_journal(since, *, cursor=None):
     return [], None
 
 

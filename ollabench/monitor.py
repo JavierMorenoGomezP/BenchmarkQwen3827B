@@ -25,16 +25,15 @@ def models(client, cfg):
 def log_loop(path, cid, stop, since, journal):
     db = Store(path)
     last_error = None
+    cursor = {}
     while not stop.value:
         now = time.time()
-        entries, error = journal(since)
+        entries, error = journal(since, cursor=cursor)
         if error and error != last_error:
             db.event(cid, now, "journalctl", "unavailable", error)
         last_error = error
         for e in entries:
             db.event(cid, **e)
-        if not error:
-            since = now
         time.sleep(.7)
 
 
@@ -86,7 +85,7 @@ class Monitor:
                                     for k in THERMAL_KEYS])
         self.stop = ctx.RawValue("b", 0)
         self.process = ctx.Process(target=sample_loop, daemon=True, args=(
-            cfg, group, db.path, cid, self.stop, os.getpid(), time.time(), hardware.sample, logs.journal, self.caps))
+            cfg, group, db.path, cid, self.stop, os.getpid(), time.monotonic() - 120, hardware.sample, logs.journal, self.caps))
 
     def start(self):
         self.since = time.time()

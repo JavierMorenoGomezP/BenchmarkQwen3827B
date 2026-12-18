@@ -42,11 +42,13 @@ def preflight(cfg):
         warnings.append("Disabled thinking unsupported. Phase A unavailable.")
     if sys["service"]["settings"].get("OLLAMA_NUM_PARALLEL") not in (None, "1"):
         warnings.append("Service parallelism is not one. Other clients can interfere.")
-    entries, err = logs.journal(time.time() - 120)
+    entries, err = logs.journal(time.monotonic() - 120)
     if err or not entries:
         warnings.append(err or "No recent matching logs. Journal access or coverage unverified.")
-    if any(e["kind"] in ("oom", "driver") for e in entries):
-        blocks.append("Serious GPU or OOM event in the last two minutes. Inspect recent_logs.")
+    serious = [e for e in entries if e["kind"] in ("oom", "driver")]
+    if serious:
+        blocks.append("Serious GPU or OOM event in the last two minutes: "
+                      + " | ".join(e["message"][:512] for e in serious[:3]))
     for e in reversed(entries):
         if any(s in e["message"].lower() for s in ("rocm", "vulkan", "library=")):
             sys["service"]["backend"] = e["message"]
