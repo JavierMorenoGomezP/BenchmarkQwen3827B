@@ -130,6 +130,10 @@ def score(answer, expected):
         return 0
 
 
+class ModelQualityError(RuntimeError):
+    pass
+
+
 def evaluate(case, stats, expected):
     for field, name in [("prompt_eval", "prompt"), ("eval", "generation")]:
         duration, count = stats.get(field + "_duration"), stats.get(field + "_count")
@@ -163,5 +167,18 @@ def evaluate(case, stats, expected):
         errors.append("incorrect or incomplete answer")
     if case["phase"] == "E" and stats.get("placement") != "mixed":
         errors.append("partial offload not observed")
+    if errors == ["incorrect or incomplete answer"] and (
+            stats.get("http_status") == 200
+            and stats.get("done_reason") == "stop"
+            and not stats.get("client_still_active")
+            and stats.get("loaded") is True
+            and stats.get("placement") == "gpu"
+            and isinstance(generated, int) and 0 < generated < case["output"]
+            and isinstance(tokens, int) and tokens > 0
+            and stats.get("reasoning_chars", 0) > 0
+            and case["think"] == "xhigh"
+            and case["output"] == 6144
+    ):
+        raise ModelQualityError(errors[0])
     if errors:
         raise RuntimeError(", ".join(errors))

@@ -96,6 +96,8 @@ class Handler(BaseHTTPRequestHandler):
                 s.waiter.wait(3)
             text = payload["messages"][0]["content"]
             answer = s.answers[text]
+            if s.behavior == "quality" and len(s.chats) == 6:
+                answer = {}
             thinking = "trace" if payload["think"] else ""
             self.send(dict(message=dict(thinking=thinking), done=False),
                       dict(message=dict(content=json.dumps(answer)), done=False),
@@ -255,6 +257,27 @@ class Integration(unittest.TestCase):
         self.assertNotEqual(self.s.chats[-1][1], self.s.chats[-2][1])
         report = generate(self.db, self.s.cid, self.tmp).read_text()
         self.assertIn("Timed segment · 3 passed", report)
+
+    def test_quality_failure_continues_timed_workload_but_fails_campaign(self):
+        s = self.s
+        s.behavior = "quality"
+        cfg = replace(s.cfg, outputs=(*s.cfg.outputs, 6144))
+        cases, notes = plan(cfg, "endurance", 16384, [False, "xhigh"], stress=True,
+                            context=16384, thinking="xhigh", output=6144)
+        for case in [*cases, dict(cases[-1], variant=2)]:
+            text, expected, _ = task(case, cfg.seed)
+            s.answers[text] = expected
+        s.cid = self.db.create("endurance", asdict(cfg), self.meta, cases, notes)
+        runner = Runner(cfg, self.db, s.cid, self.meta)
+        runner.clock = iter([0, 1, 200, 400, 600]).__next__
+        with patch.dict(os.environ, {"OLLABENCH_C20_CONTINUE_QUALITY": "1"}):
+            state, reason = runner.execute(cases)
+        self.assertEqual(state, "failed")
+        self.assertIn("Timed workload completed with 1 model-quality failure", reason)
+        self.assertEqual(self.db.campaign(s.cid)["state"], "failed")
+        states = self.db.sql("SELECT state FROM requests WHERE campaign=? AND step=? ORDER BY seq",
+                             (s.cid, len(cases) - 1))
+        self.assertEqual([row["state"] for row in states], ["failed", "passed", "passed"])
 
     def test_recent_driver_failure_blocks_preflight(self):
         event = dict(kind="driver", message="REG_WAIT")

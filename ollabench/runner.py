@@ -1,4 +1,5 @@
 import json
+import os
 import threading
 import time
 from pathlib import Path
@@ -7,7 +8,7 @@ from dataclasses import asdict
 from . import hardware, logs
 from .api import Client, discover
 from .monitor import Monitor, models
-from .prompts import evaluate, task
+from .prompts import ModelQualityError, evaluate, task
 from .safety import Watchdog
 
 RECOVERY = ("Stop all benchmark clients. Check ollama ps and journalctl -u ollama.service. "
@@ -207,6 +208,11 @@ class Runner:
             stream(self.client, payload, stats, self.monitor)
             stats.update(models(self.client, self.cfg))
             self.snapshot(self.rid)
+            if (getattr(self, "_c20_quality_policy", False) or
+                    getattr(self, "_c36_quality_policy", False) or
+                    getattr(self, "_c37_quality_policy", False)) and (
+                    stats.get("placement") != "gpu" or stats.get("loaded") is not True):
+                raise RuntimeError("Endurance quality policy requires verified full GPU placement")
             evaluate(case, stats, expected)
             self.monitor.check()
         except BaseException as exc:
@@ -221,6 +227,10 @@ class Runner:
         return stats
 
     def execute(self, plan, max_tests=None):
+        self._c20_quality_policy = os.environ.get("OLLABENCH_C20_CONTINUE_QUALITY") == "1"
+        self._c36_quality_policy = os.environ.get("OLLABENCH_C36_CONTINUE_QUALITY") == "1"
+        self._c37_quality_policy = os.environ.get("OLLABENCH_C37_CONTINUE_QUALITY") == "1"
+        quality_failures = 0
         count = 0
         self.db.state(self.cid, "running")
         state, reason = "completed", None
@@ -243,14 +253,39 @@ class Runner:
                     seq = 0
                     while self.clock() < deadline:
                         variant = 0 if seq % 2 == 0 else 2 + seq // 2
-                        self.request(dict(case, variant=variant,
-                                          kind="changed" if variant else "repeat"), step, seq)
+                        try:
+                            self.request(dict(case, variant=variant,
+                                              kind="changed" if variant else "repeat"), step, seq)
+                        except ModelQualityError:
+                            if not (case["phase"] == "D" and case["think"] == "xhigh"
+                                    and case["output"] == 6144 and (
+                                        (self._c20_quality_policy and case["context"] == 16384
+                                         and case["minutes"] == 10) or
+                                        (self._c36_quality_policy and case["context"] == 98304
+                                         and case["occupancy"] == 80 and case["minutes"] == 60) or
+                                        (self._c37_quality_policy and case["context"] == 65536
+                                         and case["occupancy"] == 80 and case["minutes"] == 60))):
+                                raise
+                            # The request's finally block must have persisted the failure.
+                            row = self.db.sql(
+                                "SELECT state FROM requests WHERE campaign=? AND step=? AND seq=?",
+                                (self.cid, step, seq)).fetchone()
+                            if row is None or row["state"] != "failed":
+                                raise RuntimeError("Model-quality failure was not recorded")
+                            self.monitor.check()
+                            quality_failures += 1
+                            print(f"MODEL QUALITY FAILURE: step={step+1} seq={seq}; "
+                                  "recorded as failed; continuing timed workload", flush=True)
                         seq += 1
                 else:
                     self.request(case, step, 0)
                 count += 1
             self.release()
             self.monitor.check()
+            if quality_failures:
+                state = "failed"
+                reason = (f"Timed workload completed with {quality_failures} "
+                          "model-quality failure(s)")
         except BaseException as exc:
             state, reason = "failed", str(exc) or type(exc).__name__
             try:
